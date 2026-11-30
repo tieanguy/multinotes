@@ -1,0 +1,140 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private profile information for an authenticated Multi Notes user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 320,
+          "description": "Verified email address of the user."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Display name from Google account."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Profile avatar URL from Google account."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": ["uid", "email", "displayName", "photoURL", "createdAt", "updatedAt"]
+    },
+    "NoteFile": {
+      "title": "NoteFile",
+      "description": "An attached file encoded as a data URL inside a note.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "type": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "size": {
+          "type": "number"
+        },
+        "data": {
+          "type": "string",
+          "maxLength": 750000
+        }
+      },
+      "required": ["name", "type", "size", "data"]
+    },
+    "Note": {
+      "title": "Note",
+      "description": "A user-owned note containing text, optional image, YouTube embed URL, and file attachments.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique identifier for the note."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the user who owns this note."
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Note heading."
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 200000,
+          "description": "Main body text of the note."
+        },
+        "image": {
+          "type": "string",
+          "maxLength": 550000,
+          "description": "Optional compressed image data URL or empty string."
+        },
+        "video": {
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^(|https://www\\.youtube\\.com/embed/[a-zA-Z0-9_\\-]+)$",
+          "description": "Optional YouTube embed URL or empty string."
+        },
+        "files": {
+          "type": "array",
+          "description": "Attached files (max 10 items per note)."
+        },
+        "order": {
+          "type": "number",
+          "description": "Numeric sort order for drag-and-drop arrangement."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-modified timestamp."
+        }
+      },
+      "required": ["id", "ownerId", "title", "content", "image", "video", "files", "order", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile document containing Google account metadata and PII."
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/Note" },
+      "description": "Private notes subcollection owned exclusively by the parent user."
+    }
+  }
+}
