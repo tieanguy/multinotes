@@ -5,12 +5,12 @@ import {
   doc,
   getDoc,
   onSnapshot,
-  orderBy,
   query,
   serverTimestamp,
   setDoc,
   Unsubscribe,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
@@ -81,23 +81,25 @@ export function subscribeUserNotes(
   onError: (err: Error) => void
 ): Unsubscribe {
   const path = `users/${uid}/notes`;
-  const q = query(collection(db, 'users', uid, 'notes'), orderBy('order', 'asc'));
+  const q = query(collection(db, 'users', uid, 'notes'), where('ownerId', '==', uid));
 
   return onSnapshot(
     q,
     (snapshot) => {
-      const items: NoteItem[] = snapshot.docs.map((docSnap) => {
-        const d = docSnap.data();
-        return {
-          id: String(d.id || docSnap.id),
-          title: String(d.title || ''),
-          content: String(d.content || ''),
-          image: String(d.image || ''),
-          video: String(d.video || ''),
-          files: Array.isArray(d.files) ? d.files : [],
-          order: typeof d.order === 'number' ? d.order : 0,
-        };
-      });
+      const items: NoteItem[] = snapshot.docs
+        .map((docSnap) => {
+          const d = docSnap.data();
+          return {
+            id: String(d.id || docSnap.id),
+            title: String(d.title || ''),
+            content: String(d.content || ''),
+            image: String(d.image || ''),
+            video: String(d.video || ''),
+            files: Array.isArray(d.files) ? d.files : [],
+            order: typeof d.order === 'number' ? d.order : 0,
+          };
+        })
+        .sort((a, b) => a.order - b.order);
       onData(items);
     },
     (error) => {
