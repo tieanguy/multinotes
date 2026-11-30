@@ -2,5 +2,7 @@
   "name": "Multi Notes",
   "description": "Free online notepad with Google Sign-In for real-time cross-device sync, image and YouTube embeds, file attachments, focus mode, and offline support.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

@@ -1,4 +1,4 @@
-import { Plus } from 'lucide-react';
+import { AlertCircle, ExternalLink, Plus, X } from 'lucide-react';
 import { useCallback, useMemo, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FocusOverlay } from './components/FocusOverlay';
@@ -16,6 +16,7 @@ function MultiNotesWorkspace() {
     user,
     authReady,
     authLoading,
+    authError,
     notesLoading,
     notes,
     syncState,
@@ -24,6 +25,8 @@ function MultiNotesWorkspace() {
     fatalError,
     showToast,
     signInWithGoogle,
+    signInWithRedirectFallback,
+    dismissAuthError,
     signOutUser,
     createNote,
     updateNote,
@@ -107,6 +110,51 @@ function MultiNotesWorkspace() {
         onSignOut={signOutUser}
         onCreateNote={handleCreateNote}
       />
+
+      {authError && !user && (
+        <div
+          role="alert"
+          className="w-full max-w-[1120px] mb-5 sm:mb-6 px-4 sm:px-5 py-3.5 rounded-2xl bg-red-950/50 border border-red-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+            <div className="text-xs sm:text-sm text-red-100 leading-relaxed">
+              <p>{authError.message}</p>
+              <p className="font-mono text-[11px] text-red-300/80 mt-0.5">{authError.code}</p>
+            </div>
+          </div>
+          <div className="flex items-center justify-end gap-2 shrink-0">
+            {authError.canTryRedirect && (
+              <button
+                type="button"
+                onClick={signInWithRedirectFallback}
+                className="min-h-[40px] px-4 py-1.5 rounded-full bg-white text-black text-xs font-semibold hover:bg-neutral-200 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                {authError.redirectLabel}
+              </button>
+            )}
+            {authError.canOpenNewTab && (
+              <a
+                href={typeof window !== 'undefined' ? window.location.href : '#'}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-1.5 rounded-full bg-white text-black text-xs font-semibold hover:bg-neutral-200 transition-colors whitespace-nowrap"
+              >
+                <span>{authError.openNewTabLabel}</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={dismissAuthError}
+              aria-label={t.dismiss}
+              className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-full text-red-200/70 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {pendingLocalImport.length > 0 && user && (
         <div className="w-full max-w-[1120px] mb-5 sm:mb-6 px-4 sm:px-5 py-3.5 rounded-2xl bg-white/[0.05] border border-white/[0.12] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -268,7 +316,7 @@ function MultiNotesWorkspace() {
         <div
           role="status"
           aria-live="polite"
-          className={`fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-full border backdrop-blur-xl text-xs font-medium shadow-2xl max-w-[90vw] truncate ${
+          className={`fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 sm:px-5 py-2.5 rounded-2xl border backdrop-blur-xl text-xs font-medium shadow-2xl max-w-[92vw] text-center whitespace-normal leading-snug ${
             toastMessage.tone === 'error'
               ? 'bg-red-950/90 border-red-500/30 text-red-200'
               : 'bg-[#161618]/95 border-white/15 text-neutral-100'

@@ -1,6 +1,19 @@
-import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  User,
+} from 'firebase/auth';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { auth, googleProvider, testConnection } from '../firebase';
+import {
+  auth,
+  browserPopupRedirectResolver,
+  googleProvider,
+  testConnection,
+} from '../firebase';
+import { AuthErrorGuidance, buildAuthErrorGuidance } from '../i18n/authErrors';
 import { formatMessage, useLanguage } from '../i18n/LanguageContext';
 import { TRANSLATIONS } from '../i18n/translations';
 import {
@@ -88,13 +101,16 @@ function isCustomLocalNote(note: NoteItem): boolean {
 }
 
 export function useNotesWorkspace() {
-  const { t } = useLanguage();
+  const { lang, t } = useLanguage();
+  const langRef = useRef(lang);
+  langRef.current = lang;
   const tRef = useRef(t);
   tRef.current = t;
 
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<AuthErrorGuidance | null>(null);
   const [notesLoading, setNotesLoading] = useState(true);
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [syncState, setSyncState] = useState<SyncState>('local');
@@ -118,7 +134,7 @@ export function useNotesWorkspace() {
 
   useEffect(() => {
     if (!toastMessage) return;
-    const timer = setTimeout(() => setToastMessage(null), 4000);
+    const timer = setTimeout(() => setToastMessage(null), 5000);
     return () => clearTimeout(timer);
   }, [toastMessage]);
 
@@ -135,12 +151,34 @@ export function useNotesWorkspace() {
   }, []);
 
   useEffect(() => {
+    getRedirectResult(auth)
+      .then((result) => {
+        if (result?.user) {
+          setAuthError(null);
+          showToast(tRef.current.toastSignedIn);
+        }
+      })
+      .catch((err: unknown) => {
+        const code =
+          typeof err === 'object' && err && 'code' in err
+            ? String((err as { code: string }).code)
+            : '';
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error('Google redirect sign-in error:', code, msg, err);
+        setAuthError(
+          buildAuthErrorGuidance(langRef.current, code, msg, tRef.current.toastSignInError)
+        );
+      });
+
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
+      if (firebaseUser) {
+        setAuthError(null);
+      }
       setAuthReady(true);
     });
     return () => unsub();
-  }, []);
+  }, [showToast]);
 
   // Refresh untouched default notes when language switches in local mode
   useEffect(() => {
@@ -285,22 +323,61 @@ export function useNotesWorkspace() {
   }, [isOnline, user]);
 
   const signInWithGoogle = useCallback(async () => {
+    // Initiate popup synchronously on click before React state updates so browsers preserve user gesture
+    const popupPromise = signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
+    setAuthError(null);
     setAuthLoading(true);
     try {
-      await signInWithPopup(auth, googleProvider);
+      await popupPromise;
       showToast(tRef.current.toastSignedIn);
     } catch (err: unknown) {
       const code =
         typeof err === 'object' && err && 'code' in err ? String((err as { code: string }).code) : '';
+      const rawMessage = err instanceof Error ? err.message : String(err);
+      console.error('Google sign-in error:', code, rawMessage, err);
+
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         showToast(tRef.current.toastSignInCancelled, 'info');
       } else {
-        showToast(tRef.current.toastSignInError, 'error');
+        const guidance = buildAuthErrorGuidance(
+          langRef.current,
+          code,
+          rawMessage,
+          tRef.current.toastSignInError
+        );
+        setAuthError(guidance);
+        showToast(guidance.message, 'error');
       }
     } finally {
       setAuthLoading(false);
     }
   }, [showToast]);
+
+  const signInWithRedirectFallback = useCallback(async () => {
+    setAuthError(null);
+    setAuthLoading(true);
+    try {
+      await signInWithRedirect(auth, googleProvider, browserPopupRedirectResolver);
+    } catch (err: unknown) {
+      const code =
+        typeof err === 'object' && err && 'code' in err ? String((err as { code: string }).code) : '';
+      const rawMessage = err instanceof Error ? err.message : String(err);
+      console.error('Google redirect fallback error:', code, rawMessage, err);
+      const guidance = buildAuthErrorGuidance(
+        langRef.current,
+        code,
+        rawMessage,
+        tRef.current.toastSignInError
+      );
+      setAuthError(guidance);
+      showToast(guidance.message, 'error');
+      setAuthLoading(false);
+    }
+  }, [showToast]);
+
+  const dismissAuthError = useCallback(() => {
+    setAuthError(null);
+  }, []);
 
   const signOutUser = useCallback(async () => {
     setAuthLoading(true);
@@ -523,6 +600,7 @@ export function useNotesWorkspace() {
     user,
     authReady,
     authLoading,
+    authError,
     notesLoading,
     notes,
     syncState,
@@ -532,6 +610,8 @@ export function useNotesWorkspace() {
     fatalError,
     showToast,
     signInWithGoogle,
+    signInWithRedirectFallback,
+    dismissAuthError,
     signOutUser,
     createNote,
     updateNote,
