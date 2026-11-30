@@ -5,6 +5,9 @@ export interface NoteFile {
   type: string;
   size: number;
   data: string;
+  url?: string;
+  storagePath?: string;
+  localBlobId?: string;
 }
 
 export interface NoteItem {
@@ -20,7 +23,7 @@ export interface NoteItem {
 
 export type NoteFilter = 'all' | 'media' | 'files';
 
-export type SyncState = 'local' | 'syncing' | 'synced' | 'offline' | 'error';
+export type SyncState = 'local' | 'pending' | 'syncing' | 'synced' | 'offline' | 'error';
 
 /**
  * Volumetric & structural constraints synchronized verbatim with firebase-blueprint.json & firestore.rules.
@@ -36,8 +39,11 @@ export const NOTE_LIMITS = {
   FILES_MAX_COUNT: 10,
   FILE_NAME_MAX: 255,
   FILE_TYPE_MAX: 150,
-  FILE_SIZE_MAX: 1000000,
+  INLINE_FILE_SIZE_MAX: 400000,
+  FILE_SIZE_MAX: 999 * 1024 * 1024, // 999 MB (1,047,527,424 bytes)
   FILE_DATA_MAX: 750000,
+  FILE_URL_MAX: 2000,
+  FILE_STORAGE_PATH_MAX: 500,
   NOTE_CLOUD_PAYLOAD_MAX: 850000,
 } as const;
 

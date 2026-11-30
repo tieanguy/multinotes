@@ -1,5 +1,6 @@
-import { Cloud, CloudOff, HardDrive, Loader2, Search, X } from 'lucide-react';
+import { Clock, Cloud, CloudOff, HardDrive, Loader2, RefreshCw, Search, X } from 'lucide-react';
 import { useLanguage } from '../i18n/LanguageContext';
+import { getSyncStatusLabels } from '../i18n/syncStatus';
 import { NoteFilter, SyncState } from '../types/note';
 
 interface WorkspaceToolbarProps {
@@ -10,6 +11,7 @@ interface WorkspaceToolbarProps {
   counts: { all: number; media: number; files: number };
   syncState: SyncState;
   isSignedIn: boolean;
+  onSyncNow?: () => void;
 }
 
 export function WorkspaceToolbar({
@@ -20,8 +22,10 @@ export function WorkspaceToolbar({
   counts,
   syncState,
   isSignedIn,
+  onSyncNow,
 }: WorkspaceToolbarProps) {
-  const { t } = useLanguage();
+  const { lang, t } = useLanguage();
+  const syncLabels = getSyncStatusLabels(lang);
 
   const renderSyncLabel = () => {
     if (syncState === 'offline') {
@@ -37,6 +41,26 @@ export function WorkspaceToolbar({
         <span className="inline-flex items-center gap-1.5 text-neutral-300">
           <Loader2 className="w-3.5 h-3.5 animate-spin" />
           <span>{t.syncing}</span>
+        </span>
+      );
+    }
+    if (syncState === 'pending' && isSignedIn) {
+      return (
+        <span className="inline-flex flex-wrap items-center gap-2 text-amber-300/95">
+          <span className="inline-flex items-center gap-1.5">
+            <Clock className="w-3.5 h-3.5 shrink-0" />
+            <span>{syncLabels.pendingAutoSync}</span>
+          </span>
+          {onSyncNow && (
+            <button
+              type="button"
+              onClick={onSyncNow}
+              className="inline-flex items-center gap-1 min-h-[32px] sm:min-h-[26px] px-2.5 py-0.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.16] text-white text-[11px] font-semibold transition-colors cursor-pointer"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>{syncLabels.syncNow}</span>
+            </button>
+          )}
         </span>
       );
     }
@@ -114,7 +138,7 @@ export function WorkspaceToolbar({
         </div>
       </div>
 
-      <div className="flex items-center justify-between sm:justify-end gap-2 text-xs font-medium whitespace-nowrap">
+      <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 text-xs font-medium">
         {renderSyncLabel()}
         <span aria-hidden="true" className="hidden sm:inline text-neutral-600">
           ·

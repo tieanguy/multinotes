@@ -109,10 +109,19 @@ export async function compressImageToDataUrl(file: File): Promise<string> {
 }
 
 export function estimateNotePayloadBytes(note: Pick<NoteItem, 'title' | 'content' | 'image' | 'video' | 'files'>): number {
-  const filesBytes = (note.files || []).reduce(
-    (sum, f) => sum + (f.name?.length || 0) + (f.type?.length || 0) + (f.data?.length || 0) + 32,
-    0
-  );
+  const filesBytes = (note.files || [])
+    .filter((f) => Boolean(f.data) || Boolean(f.url))
+    .reduce(
+      (sum, f) =>
+        sum +
+        (f.name?.length || 0) +
+        (f.type?.length || 0) +
+        (f.data?.length || 0) +
+        (f.url?.length || 0) +
+        (f.storagePath?.length || 0) +
+        48,
+      0
+    );
   return (
     (note.title?.length || 0) +
     (note.content?.length || 0) +
@@ -122,11 +131,18 @@ export function estimateNotePayloadBytes(note: Pick<NoteItem, 'title' | 'content
   );
 }
 
+const STORAGE_URL_REGEX = /^(|https:\/\/firebasestorage\.googleapis\.com\/.*|https:\/\/storage\.googleapis\.com\/.*)$/;
+const STORAGE_PATH_REGEX = /^(|users\/[a-zA-Z0-9_\-]+\/notes\/[a-zA-Z0-9_\-]+\/[a-zA-Z0-9_.\-]+)$/;
+
 export function sanitizeNoteFile(file: NoteFile): NoteFile {
+  const rawUrl = String(file.url || '').slice(0, NOTE_LIMITS.FILE_URL_MAX);
+  const rawPath = String(file.storagePath || '').slice(0, NOTE_LIMITS.FILE_STORAGE_PATH_MAX);
   return {
     name: String(file.name || 'file').slice(0, NOTE_LIMITS.FILE_NAME_MAX),
     type: String(file.type || 'application/octet-stream').slice(0, NOTE_LIMITS.FILE_TYPE_MAX),
     size: Math.max(0, Math.min(NOTE_LIMITS.FILE_SIZE_MAX, Number(file.size) || 0)),
     data: String(file.data || '').slice(0, NOTE_LIMITS.FILE_DATA_MAX),
+    url: STORAGE_URL_REGEX.test(rawUrl) ? rawUrl : '',
+    storagePath: STORAGE_PATH_REGEX.test(rawPath) ? rawPath : '',
   };
 }

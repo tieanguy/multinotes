@@ -13,6 +13,8 @@ export function FocusOverlay({ note, onSaveAndClose }: FocusOverlayProps) {
   const [content, setContent] = useState('');
   const bodyRef = useRef<HTMLTextAreaElement>(null);
 
+  const noteId = note?.id ?? null;
+
   useEffect(() => {
     if (note) {
       setTitle(note.title);
@@ -24,7 +26,8 @@ export function FocusOverlay({ note, onSaveAndClose }: FocusOverlayProps) {
         document.body.style.overflow = '';
       };
     }
-  }, [note]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [noteId]);
 
   useEffect(() => {
     if (!note) return;

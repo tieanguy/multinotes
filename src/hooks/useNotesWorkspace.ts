@@ -15,7 +15,10 @@ import {
 } from '../firebase';
 import { AuthErrorGuidance, buildAuthErrorGuidance } from '../i18n/authErrors';
 import { formatMessage, useLanguage } from '../i18n/LanguageContext';
+import { getSyncStatusLabels } from '../i18n/syncStatus';
 import { TRANSLATIONS } from '../i18n/translations';
+import { deleteNoteFileFromStorage } from '../services/fileStorage';
+import { deleteLocalBlob } from '../services/localFileStore';
 import {
   batchCreateCloudNotes,
   batchReorderCloudNotes,
@@ -30,6 +33,7 @@ import { estimateNotePayloadBytes } from '../utils/media';
 
 const LOCAL_STORE_KEY = 'zen-notes-v6';
 const CLOUD_CACHE_PREFIX = 'zen-notes-cache-';
+const AUTO_SYNC_INTERVAL_MS = 60_000;
 
 function loadLocalNotes(): NoteItem[] {
   try {
@@ -123,13 +127,23 @@ export function useNotesWorkspace() {
   const [pendingLocalImport, setPendingLocalImport] = useState<NoteItem[]>([]);
   const [fatalError, setFatalError] = useState<Error | null>(null);
 
-  const debounceTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const autoSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dirtyIdsRef = useRef<Set<string>>(new Set());
+  const localRevisionRef = useRef<Map<string, number>>(new Map());
   const notesRef = useRef<NoteItem[]>(notes);
   notesRef.current = notes;
+  const userRef = useRef<User | null>(user);
+  userRef.current = user;
 
   const showToast = useCallback((text: string, tone: 'info' | 'error' = 'info') => {
     setToastMessage({ text, tone });
+  }, []);
+
+  const clearAutoSyncTimer = useCallback(() => {
+    if (autoSyncTimerRef.current !== null) {
+      clearTimeout(autoSyncTimerRef.current);
+      autoSyncTimerRef.current = null;
+    }
   }, []);
 
   useEffect(() => {
@@ -204,12 +218,95 @@ export function useNotesWorkspace() {
     });
   }, [t, user, notesLoading]);
 
+  const flushPendingNotes = useCallback(
+    async (showSyncedToast = false) => {
+      const currentUser = userRef.current;
+      if (!currentUser || dirtyIdsRef.current.size === 0) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setSyncState('offline');
+        return;
+      }
+
+      clearAutoSyncTimer();
+
+      const dirtyIds = Array.from(dirtyIdsRef.current);
+      const notesById = new Map(notesRef.current.map((n) => [n.id, n]));
+      const tasks: Array<{ note: NoteItem; revision: number }> = [];
+
+      for (const id of dirtyIds) {
+        const target = notesById.get(id);
+        if (!target) {
+          dirtyIdsRef.current.delete(id);
+          continue;
+        }
+        if (estimateNotePayloadBytes(target) > NOTE_LIMITS.NOTE_CLOUD_PAYLOAD_MAX) {
+          showToast(tRef.current.toastPayloadLimit, 'error');
+          dirtyIdsRef.current.delete(id);
+          continue;
+        }
+        tasks.push({
+          note: target,
+          revision: localRevisionRef.current.get(id) ?? 0,
+        });
+      }
+
+      if (tasks.length === 0) {
+        setSyncState(navigator.onLine ? 'synced' : 'offline');
+        return;
+      }
+
+      setSyncState('syncing');
+      try {
+        for (const { note, revision } of tasks) {
+          await updateCloudNote(currentUser.uid, note);
+          if ((localRevisionRef.current.get(note.id) ?? 0) === revision) {
+            dirtyIdsRef.current.delete(note.id);
+          }
+        }
+
+        if (!navigator.onLine) {
+          setSyncState('offline');
+        } else if (dirtyIdsRef.current.size > 0) {
+          // More typing happened while syncing; schedule the next 1-minute cycle
+          setSyncState('pending');
+          if (autoSyncTimerRef.current === null) {
+            autoSyncTimerRef.current = setTimeout(() => {
+              autoSyncTimerRef.current = null;
+              void flushPendingNotes();
+            }, AUTO_SYNC_INTERVAL_MS);
+          }
+        } else {
+          setSyncState('synced');
+          if (showSyncedToast) {
+            showToast(getSyncStatusLabels(langRef.current).toastSyncedNow);
+          }
+        }
+      } catch (err) {
+        setSyncState('error');
+        setFatalError(err instanceof Error ? err : new Error(String(err)));
+      }
+    },
+    [clearAutoSyncTimer, showToast]
+  );
+
+  const scheduleAutoSync = useCallback(() => {
+    if (autoSyncTimerRef.current !== null) return;
+    autoSyncTimerRef.current = setTimeout(() => {
+      autoSyncTimerRef.current = null;
+      void flushPendingNotes();
+    }, AUTO_SYNC_INTERVAL_MS);
+  }, [flushPendingNotes]);
+
+  const syncNow = useCallback(() => {
+    void flushPendingNotes(true);
+  }, [flushPendingNotes]);
+
   useEffect(() => {
     if (!authReady) return;
 
-    debounceTimersRef.current.forEach((timer) => clearTimeout(timer));
-    debounceTimersRef.current.clear();
+    clearAutoSyncTimer();
     dirtyIdsRef.current.clear();
+    localRevisionRef.current.clear();
 
     if (!user) {
       const local = loadLocalNotes();
@@ -274,20 +371,35 @@ export function useNotesWorkspace() {
 
             setNotes((prev) => {
               const dirty = dirtyIdsRef.current;
-              if (dirty.size === 0) {
-                saveCloudCache(user.uid, cloudNotes);
-                return cloudNotes;
-              }
               const prevMap = new Map(prev.map((n) => [n.id, n]));
-              const merged = cloudNotes.map((cn) =>
-                dirty.has(cn.id) && prevMap.has(cn.id) ? prevMap.get(cn.id)! : cn
-              );
+              const merged = cloudNotes.map((cn) => {
+                const prevNote = prevMap.get(cn.id);
+                if (dirty.has(cn.id) && prevNote) {
+                  return prevNote;
+                }
+                const localOnlyFiles = (prevNote?.files || []).filter(
+                  (f) => Boolean(f.localBlobId) && !f.data && !f.url
+                );
+                if (localOnlyFiles.length > 0) {
+                  return {
+                    ...cn,
+                    files: [...cn.files, ...localOnlyFiles].slice(0, NOTE_LIMITS.FILES_MAX_COUNT),
+                  };
+                }
+                return cn;
+              });
               saveCloudCache(user.uid, merged);
               return merged;
             });
 
             setNotesLoading(false);
-            setSyncState(navigator.onLine ? 'synced' : 'offline');
+            if (!navigator.onLine) {
+              setSyncState('offline');
+            } else if (dirtyIdsRef.current.size > 0) {
+              setSyncState('pending');
+            } else {
+              setSyncState('synced');
+            }
           },
           (err) => {
             if (!active) return;
@@ -308,19 +420,35 @@ export function useNotesWorkspace() {
 
     return () => {
       active = false;
+      clearAutoSyncTimer();
       if (unsubNotes) unsubNotes();
     };
-  }, [authReady, user]);
+  }, [authReady, clearAutoSyncTimer, user]);
+
+  // Flush pending edits when tab is hidden so recent typing isn't lost before the 1-minute tick
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden' && userRef.current && dirtyIdsRef.current.size > 0) {
+        void flushPendingNotes();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [flushPendingNotes]);
 
   useEffect(() => {
     if (!isOnline) {
       setSyncState('offline');
     } else if (user) {
-      setSyncState((prev) => (prev === 'offline' ? 'synced' : prev));
+      if (dirtyIdsRef.current.size > 0) {
+        void flushPendingNotes();
+      } else {
+        setSyncState((prev) => (prev === 'offline' ? 'synced' : prev));
+      }
     } else {
       setSyncState('local');
     }
-  }, [isOnline, user]);
+  }, [flushPendingNotes, isOnline, user]);
 
   const signInWithGoogle = useCallback(async () => {
     // Initiate popup synchronously on click before React state updates so browsers preserve user gesture
@@ -382,6 +510,10 @@ export function useNotesWorkspace() {
   const signOutUser = useCallback(async () => {
     setAuthLoading(true);
     try {
+      if (userRef.current && dirtyIdsRef.current.size > 0 && navigator.onLine) {
+        await flushPendingNotes();
+      }
+      clearAutoSyncTimer();
       await signOut(auth);
       showToast(tRef.current.toastSignedOut);
     } catch {
@@ -389,7 +521,7 @@ export function useNotesWorkspace() {
     } finally {
       setAuthLoading(false);
     }
-  }, [showToast]);
+  }, [clearAutoSyncTimer, flushPendingNotes, showToast]);
 
   const createNote = useCallback(async (): Promise<string> => {
     const current = notesRef.current;
@@ -406,6 +538,7 @@ export function useNotesWorkspace() {
     };
 
     const next = [newNote, ...current];
+    notesRef.current = next;
     setNotes(next);
 
     if (!user) {
@@ -413,10 +546,13 @@ export function useNotesWorkspace() {
       return newId;
     }
 
+    saveCloudCache(user.uid, next);
     setSyncState('syncing');
     try {
       await createCloudNote(user.uid, newNote);
-      setSyncState(navigator.onLine ? 'synced' : 'offline');
+      setSyncState(
+        !navigator.onLine ? 'offline' : dirtyIdsRef.current.size > 0 ? 'pending' : 'synced'
+      );
     } catch (err) {
       setSyncState('error');
       setFatalError(err instanceof Error ? err : new Error(String(err)));
@@ -424,9 +560,10 @@ export function useNotesWorkspace() {
     return newId;
   }, [user]);
 
-  const flushNoteUpdate = useCallback(
-    async (note: NoteItem) => {
-      if (!user) return;
+  const flushSingleNoteUpdate = useCallback(
+    async (note: NoteItem, targetRevision: number) => {
+      const currentUser = userRef.current;
+      if (!currentUser) return;
       if (estimateNotePayloadBytes(note) > NOTE_LIMITS.NOTE_CLOUD_PAYLOAD_MAX) {
         showToast(tRef.current.toastPayloadLimit, 'error');
         dirtyIdsRef.current.delete(note.id);
@@ -435,16 +572,25 @@ export function useNotesWorkspace() {
 
       setSyncState('syncing');
       try {
-        await updateCloudNote(user.uid, note);
-        dirtyIdsRef.current.delete(note.id);
-        setSyncState(navigator.onLine ? 'synced' : 'offline');
+        await updateCloudNote(currentUser.uid, note);
+        if ((localRevisionRef.current.get(note.id) ?? 0) === targetRevision) {
+          dirtyIdsRef.current.delete(note.id);
+        }
+        if (!navigator.onLine) {
+          setSyncState('offline');
+        } else if (dirtyIdsRef.current.size > 0) {
+          setSyncState('pending');
+          scheduleAutoSync();
+        } else {
+          clearAutoSyncTimer();
+          setSyncState('synced');
+        }
       } catch (err) {
-        dirtyIdsRef.current.delete(note.id);
         setSyncState('error');
         setFatalError(err instanceof Error ? err : new Error(String(err)));
       }
     },
-    [showToast, user]
+    [clearAutoSyncTimer, scheduleAutoSync, showToast]
   );
 
   const updateNote = useCallback(
@@ -473,6 +619,7 @@ export function useNotesWorkspace() {
         return;
       }
 
+      notesRef.current = next;
       setNotes(next);
 
       if (!user) {
@@ -481,37 +628,38 @@ export function useNotesWorkspace() {
       }
 
       saveCloudCache(user.uid, next);
+      const nextRevision = (localRevisionRef.current.get(id) ?? 0) + 1;
+      localRevisionRef.current.set(id, nextRevision);
       dirtyIdsRef.current.add(id);
 
-      const existingTimer = debounceTimersRef.current.get(id);
-      if (existingTimer) clearTimeout(existingTimer);
-
       if (immediate) {
-        debounceTimersRef.current.delete(id);
-        flushNoteUpdate(updatedNote);
+        void flushSingleNoteUpdate(updatedNote, nextRevision);
       } else {
-        setSyncState('syncing');
-        const target = updatedNote;
-        const timer = setTimeout(() => {
-          debounceTimersRef.current.delete(id);
-          flushNoteUpdate(target);
-        }, 480);
-        debounceTimersRef.current.set(id, timer);
+        setSyncState(navigator.onLine ? 'pending' : 'offline');
+        scheduleAutoSync();
       }
     },
-    [flushNoteUpdate, showToast, user]
+    [flushSingleNoteUpdate, scheduleAutoSync, showToast, user]
   );
 
   const deleteNote = useCallback(
     async (id: string) => {
-      const existingTimer = debounceTimersRef.current.get(id);
-      if (existingTimer) {
-        clearTimeout(existingTimer);
-        debounceTimersRef.current.delete(id);
+      const targetNote = notesRef.current.find((n) => n.id === id);
+      if (targetNote?.files?.length) {
+        for (const f of targetNote.files) {
+          if (f.localBlobId) void deleteLocalBlob(f.localBlobId);
+          if (f.storagePath) void deleteNoteFileFromStorage(f.storagePath);
+        }
       }
+
       dirtyIdsRef.current.delete(id);
+      localRevisionRef.current.delete(id);
+      if (dirtyIdsRef.current.size === 0) {
+        clearAutoSyncTimer();
+      }
 
       const next = notesRef.current.filter((n) => n.id !== id);
+      notesRef.current = next;
       setNotes(next);
 
       if (!user) {
@@ -523,13 +671,15 @@ export function useNotesWorkspace() {
       setSyncState('syncing');
       try {
         await deleteCloudNote(user.uid, id);
-        setSyncState(navigator.onLine ? 'synced' : 'offline');
+        setSyncState(
+          !navigator.onLine ? 'offline' : dirtyIdsRef.current.size > 0 ? 'pending' : 'synced'
+        );
       } catch (err) {
         setSyncState('error');
         setFatalError(err instanceof Error ? err : new Error(String(err)));
       }
     },
-    [user]
+    [clearAutoSyncTimer, user]
   );
 
   const reorderNotes = useCallback(
@@ -544,6 +694,7 @@ export function useNotesWorkspace() {
       current.splice(tgtIdx, 0, moved);
 
       const reindexed = current.map((n, index) => ({ ...n, order: index }));
+      notesRef.current = reindexed;
       setNotes(reindexed);
 
       if (!user) {
@@ -558,7 +709,9 @@ export function useNotesWorkspace() {
           user.uid,
           reindexed.map((n) => ({ id: n.id, order: n.order }))
         );
-        setSyncState(navigator.onLine ? 'synced' : 'offline');
+        setSyncState(
+          !navigator.onLine ? 'offline' : dirtyIdsRef.current.size > 0 ? 'pending' : 'synced'
+        );
       } catch (err) {
         setSyncState('error');
         setFatalError(err instanceof Error ? err : new Error(String(err)));
@@ -583,7 +736,9 @@ export function useNotesWorkspace() {
       await batchCreateCloudNotes(user.uid, toCreate);
       localStorage.removeItem(LOCAL_STORE_KEY);
       setPendingLocalImport([]);
-      setSyncState(navigator.onLine ? 'synced' : 'offline');
+      setSyncState(
+        !navigator.onLine ? 'offline' : dirtyIdsRef.current.size > 0 ? 'pending' : 'synced'
+      );
       showToast(formatMessage(tRef.current.toastImportedCount, { count: toCreate.length }));
     } catch (err) {
       setSyncState('error');
@@ -609,6 +764,7 @@ export function useNotesWorkspace() {
     pendingLocalImport,
     fatalError,
     showToast,
+    syncNow,
     signInWithGoogle,
     signInWithRedirectFallback,
     dismissAuthError,

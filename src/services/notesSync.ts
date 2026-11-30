@@ -29,7 +29,16 @@ export function normalizeNoteForCloud(note: NoteItem, ownerId: string) {
   const image = String(note.image || '').slice(0, NOTE_LIMITS.IMAGE_MAX);
   const rawVideo = String(note.video || '').slice(0, NOTE_LIMITS.VIDEO_MAX);
   const video = NOTE_LIMITS.VIDEO_REGEX.test(rawVideo) ? rawVideo : '';
-  const files = (note.files || []).slice(0, NOTE_LIMITS.FILES_MAX_COUNT).map(sanitizeNoteFile);
+  const files = (note.files || [])
+    .filter((f) => Boolean(f.data) || Boolean(f.url))
+    .slice(0, NOTE_LIMITS.FILES_MAX_COUNT)
+    .map((f) => {
+      const sanitized = sanitizeNoteFile(f);
+      if (sanitized.storagePath && !sanitized.storagePath.startsWith(`users/${ownerId}/notes/`)) {
+        sanitized.storagePath = '';
+      }
+      return sanitized;
+    });
   const order = typeof note.order === 'number' && Number.isFinite(note.order) ? note.order : 0;
 
   return {
@@ -95,7 +104,16 @@ export function subscribeUserNotes(
             content: String(d.content || ''),
             image: String(d.image || ''),
             video: String(d.video || ''),
-            files: Array.isArray(d.files) ? d.files : [],
+            files: Array.isArray(d.files)
+              ? d.files.map((f) => ({
+                  name: String(f?.name || 'file'),
+                  type: String(f?.type || 'application/octet-stream'),
+                  size: Number(f?.size) || 0,
+                  data: String(f?.data || ''),
+                  url: typeof f?.url === 'string' ? f.url : '',
+                  storagePath: typeof f?.storagePath === 'string' ? f.storagePath : '',
+                }))
+              : [],
             order: typeof d.order === 'number' ? d.order : 0,
           };
         })

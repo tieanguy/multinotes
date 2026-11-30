@@ -38,14 +38,24 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidNoteFile(f) {
+    function isValidNoteFile(f, userId) {
       return f is map
-        && f.keys().hasAll(['name', 'type', 'size', 'data'])
-        && f.keys().hasOnly(['name', 'type', 'size', 'data'])
+        && f.keys().hasAll(['name', 'type', 'size', 'data', 'url', 'storagePath'])
+        && f.keys().hasOnly(['name', 'type', 'size', 'data', 'url', 'storagePath'])
         && f.name is string && f.name.size() >= 1 && f.name.size() <= 255
         && f.type is string && f.type.size() <= 150
-        && f.size is number && f.size >= 0 && f.size <= 1000000
-        && f.data is string && f.data.size() <= 750000;
+        && f.size is number && f.size >= 0 && f.size <= 1047527424
+        && f.data is string && f.data.size() <= 750000
+        && f.url is string && f.url.size() <= 2000
+        && f.url.matches('^(|https://firebasestorage\\.googleapis\\.com/.*|https://storage\\.googleapis\\.com/.*)$')
+        && f.storagePath is string && f.storagePath.size() <= 500
+        && (
+          f.storagePath == ''
+          || (
+            f.storagePath.matches('^users/[a-zA-Z0-9_\\-]+/notes/[a-zA-Z0-9_\\-]+/[a-zA-Z0-9_.\\-]+$')
+            && f.storagePath.split('/')[1] == userId
+          )
+        );
     }
 
     function isValidNote(data, userId, noteId) {
@@ -60,7 +70,7 @@ service cloud.firestore {
         && data.content is string && data.content.size() <= 200000
         && data.image is string && data.image.size() <= 550000
         && data.video is string && data.video.size() <= 200 && data.video.matches('^(|https://www\\.youtube\\.com/embed/[a-zA-Z0-9_\\-]+)$')
-        && data.files is list && data.files.size() <= 10 && (data.files.size() == 0 || isValidNoteFile(data.files[0]))
+        && data.files is list && data.files.size() <= 10 && (data.files.size() == 0 || isValidNoteFile(data.files[0], userId))
         && data.order is number
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;

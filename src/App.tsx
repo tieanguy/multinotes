@@ -24,6 +24,7 @@ function MultiNotesWorkspace() {
     pendingLocalImport,
     fatalError,
     showToast,
+    syncNow,
     signInWithGoogle,
     signInWithRedirectFallback,
     dismissAuthError,
@@ -188,6 +189,7 @@ function MultiNotesWorkspace() {
         counts={counts}
         syncState={syncState}
         isSignedIn={Boolean(user)}
+        onSyncNow={syncNow}
       />
 
       <main className="w-full max-w-[1120px] flex-1" aria-label="Notes workspace">
@@ -241,6 +243,7 @@ function MultiNotesWorkspace() {
                 key={note.id}
                 note={note}
                 isSignedIn={Boolean(user)}
+                userId={user?.uid || null}
                 shouldFocusTitle={newlyCreatedId === note.id}
                 onFocusedTitle={handleClearFocusTitle}
                 onChange={updateNote}

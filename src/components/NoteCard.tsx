@@ -11,7 +11,10 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { getFileUploadLabels } from '../i18n/fileUpload';
 import { formatMessage, useLanguage } from '../i18n/LanguageContext';
+import { deleteNoteFileFromStorage, startCloudFileUpload } from '../services/fileStorage';
+import { deleteLocalBlob, getLocalBlob, saveLocalBlob } from '../services/localFileStore';
 import { NOTE_LIMITS, NoteFile, NoteItem } from '../types/note';
 import {
   compressImageToDataUrl,
@@ -24,6 +27,7 @@ import {
 interface NoteCardProps {
   note: NoteItem;
   isSignedIn: boolean;
+  userId?: string | null;
   shouldFocusTitle?: boolean;
   onFocusedTitle?: () => void;
   onChange: (id: string, patch: Partial<NoteItem>, immediate?: boolean) => void;
@@ -46,6 +50,7 @@ interface NoteCardProps {
 export function NoteCard({
   note,
   isSignedIn,
+  userId,
   shouldFocusTitle,
   onFocusedTitle,
   onChange,
@@ -64,10 +69,15 @@ export function NoteCard({
   onMoveUp,
   onMoveDown,
 }: NoteCardProps) {
-  const { t } = useLanguage();
+  const { lang, t } = useLanguage();
+  const uploadLabels = getFileUploadLabels(lang);
   const [draggableEnabled, setDraggableEnabled] = useState(false);
   const [copied, setCopied] = useState(false);
   const [imgBroken, setImgBroken] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{ name: string; percent: number } | null>(
+    null
+  );
+  const activeUploadCancelRef = useRef<(() => void) | null>(null);
   const titleRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -105,61 +115,180 @@ export function NoteCard({
     e.target.value = '';
     if (selected.length === 0) return;
 
-    const existing = note.files || [];
-    if (existing.length + selected.length > NOTE_LIMITS.FILES_MAX_COUNT) {
+    let currentFiles = [...(note.files || [])];
+    if (currentFiles.length + selected.length > NOTE_LIMITS.FILES_MAX_COUNT) {
       onShowToast(formatMessage(t.toastMaxFiles, { max: NOTE_LIMITS.FILES_MAX_COUNT }), 'error');
       return;
     }
 
-    const added: NoteFile[] = [];
     for (const file of selected) {
-      if (isSignedIn && file.size > 550000) {
-        onShowToast(formatMessage(t.toastFileTooLarge, { name: file.name }), 'error');
+      if (file.size > NOTE_LIMITS.FILE_SIZE_MAX) {
+        onShowToast(formatMessage(uploadLabels.fileOver999MB, { name: file.name }), 'error');
         continue;
       }
-      try {
-        const data = await readFileAsDataUrl(file);
-        if (data.length > NOTE_LIMITS.FILE_DATA_MAX) {
-          onShowToast(formatMessage(t.toastFileTooLarge, { name: file.name }), 'error');
+
+      const safeName = file.name.slice(0, NOTE_LIMITS.FILE_NAME_MAX);
+      const safeType = (file.type || 'application/octet-stream').slice(0, NOTE_LIMITS.FILE_TYPE_MAX);
+
+      // Local-only mode: save binary File directly into IndexedDB (supports up to 999 MB without Base64 RAM bloat)
+      if (!isSignedIn || !userId) {
+        try {
+          const blobId = `blob_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+          await saveLocalBlob(blobId, file);
+          currentFiles = [
+            ...currentFiles,
+            {
+              name: safeName,
+              type: safeType,
+              size: file.size,
+              data: '',
+              url: '',
+              storagePath: '',
+              localBlobId: blobId,
+            },
+          ];
+          onChange(note.id, { files: currentFiles }, true);
+        } catch {
+          onShowToast(formatMessage(t.toastFileReadError, { name: file.name }), 'error');
+        }
+        continue;
+      }
+
+      // Signed-in mode: small files <= 400 KB can be stored inline in Firestore if payload budget allows
+      const estimatedInlineBytes = Math.ceil(file.size * 1.4) + 128;
+      const canStoreInline =
+        file.size <= NOTE_LIMITS.INLINE_FILE_SIZE_MAX &&
+        estimateNotePayloadBytes({ ...note, files: currentFiles }) + estimatedInlineBytes <=
+          NOTE_LIMITS.NOTE_CLOUD_PAYLOAD_MAX;
+
+      if (canStoreInline) {
+        try {
+          const data = await readFileAsDataUrl(file);
+          if (data.length <= NOTE_LIMITS.FILE_DATA_MAX) {
+            const nextFile = sanitizeNoteFile({
+              name: safeName,
+              type: safeType,
+              size: file.size,
+              data,
+              url: '',
+              storagePath: '',
+            });
+            currentFiles = [...currentFiles, nextFile];
+            onChange(note.id, { files: currentFiles }, true);
+            continue;
+          }
+        } catch {
+          onShowToast(formatMessage(t.toastFileReadError, { name: file.name }), 'error');
           continue;
         }
-        added.push(
-          sanitizeNoteFile({
-            name: file.name,
-            type: file.type || 'application/octet-stream',
-            size: file.size,
-            data,
-          })
-        );
-      } catch {
-        onShowToast(formatMessage(t.toastFileReadError, { name: file.name }), 'error');
+      }
+
+      // Large files (> 400 KB up to 999 MB): stream via Firebase Storage with progress bar
+      setUploadProgress({ name: file.name, percent: 0 });
+      const upload = startCloudFileUpload(userId, note.id, file, (percent) => {
+        setUploadProgress({ name: file.name, percent });
+      });
+      activeUploadCancelRef.current = upload.cancel;
+
+      try {
+        const { url, storagePath } = await upload.promise;
+        const nextFile = sanitizeNoteFile({
+          name: safeName,
+          type: safeType,
+          size: file.size,
+          data: '',
+          url,
+          storagePath,
+        });
+        currentFiles = [...currentFiles, nextFile];
+        onChange(note.id, { files: currentFiles }, true);
+      } catch (err: unknown) {
+        const code =
+          typeof err === 'object' && err && 'code' in err ? String((err as { code: string }).code) : '';
+        if (code === 'storage/canceled') {
+          onShowToast(uploadLabels.uploadCancelled, 'info');
+        } else {
+          // Fallback to IndexedDB on this device so the 999 MB attachment still works locally
+          try {
+            const blobId = `blob_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+            await saveLocalBlob(blobId, file);
+            currentFiles = [
+              ...currentFiles,
+              {
+                name: safeName,
+                type: safeType,
+                size: file.size,
+                data: '',
+                url: '',
+                storagePath: '',
+                localBlobId: blobId,
+              },
+            ];
+            onChange(note.id, { files: currentFiles }, true);
+            onShowToast(
+              formatMessage(uploadLabels.cloudStorageFallback, { name: file.name }),
+              'info'
+            );
+          } catch {
+            onShowToast(formatMessage(t.toastFileReadError, { name: file.name }), 'error');
+          }
+        }
+      } finally {
+        activeUploadCancelRef.current = null;
+        setUploadProgress(null);
       }
     }
-
-    if (added.length === 0) return;
-
-    const nextFiles = [...existing, ...added];
-    if (
-      isSignedIn &&
-      estimateNotePayloadBytes({ ...note, files: nextFiles }) > NOTE_LIMITS.NOTE_CLOUD_PAYLOAD_MAX
-    ) {
-      onShowToast(t.toastAttachmentLimit, 'error');
-      return;
-    }
-
-    onChange(note.id, { files: nextFiles }, true);
   };
 
   const handleRemoveFile = (index: number) => {
-    const nextFiles = (note.files || []).filter((_, i) => i !== index);
+    const existing = note.files || [];
+    const removed = existing[index];
+    if (removed?.localBlobId) {
+      void deleteLocalBlob(removed.localBlobId);
+    }
+    if (removed?.storagePath) {
+      void deleteNoteFileFromStorage(removed.storagePath);
+    }
+    const nextFiles = existing.filter((_, i) => i !== index);
     onChange(note.id, { files: nextFiles }, true);
   };
 
-  const handleDownloadFile = (file: NoteFile) => {
-    const link = document.createElement('a');
-    link.href = file.data;
-    link.download = file.name;
-    link.click();
+  const handleDownloadFile = async (file: NoteFile) => {
+    if (file.localBlobId) {
+      try {
+        const blob = await getLocalBlob(file.localBlobId);
+        if (!blob) {
+          onShowToast(uploadLabels.localFileMissing, 'error');
+          return;
+        }
+        const objectUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = objectUrl;
+        link.download = file.name;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
+      } catch {
+        onShowToast(uploadLabels.localFileMissing, 'error');
+      }
+      return;
+    }
+
+    if (file.url) {
+      const link = document.createElement('a');
+      link.href = file.url;
+      link.download = file.name;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.click();
+      return;
+    }
+
+    if (file.data) {
+      const link = document.createElement('a');
+      link.href = file.data;
+      link.download = file.name;
+      link.click();
+    }
   };
 
   const handleCopy = async () => {
@@ -227,7 +356,6 @@ export function NoteCard({
           value={note.title}
           maxLength={NOTE_LIMITS.TITLE_MAX}
           onChange={(e) => onChange(note.id, { title: e.target.value })}
-          onBlur={() => onChange(note.id, { title: note.title }, true)}
           placeholder={t.untitled}
           aria-label={t.focusTitlePlaceholder}
           className="font-display w-full sm:w-[calc(100%-32px)] min-h-[36px] bg-transparent border-none outline-none text-[1.18rem] sm:text-[1.28rem] font-semibold text-white placeholder:text-white/20"
@@ -305,20 +433,51 @@ export function NoteCard({
         </div>
       )}
 
+      {uploadProgress && (
+        <div className="mb-3 px-3 py-2 rounded-xl bg-white/[0.05] border border-white/[0.12]">
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <span className="text-xs text-neutral-200 truncate">
+              {formatMessage(uploadLabels.uploading, {
+                name: uploadProgress.name,
+                percent: uploadProgress.percent,
+              })}
+            </span>
+            <button
+              type="button"
+              onClick={() => activeUploadCancelRef.current?.()}
+              aria-label={uploadLabels.cancelUpload}
+              title={uploadLabels.cancelUpload}
+              className="text-neutral-400 hover:text-white min-w-[28px] min-h-[28px] flex items-center justify-center rounded-lg hover:bg-white/[0.08] cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="w-full h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+            <div
+              className="h-full bg-white transition-all duration-150"
+              style={{ width: `${uploadProgress.percent}%` }}
+            />
+          </div>
+        </div>
+      )}
+
       {note.files && note.files.length > 0 && (
         <div className="flex flex-col gap-1.5 mb-3">
           {note.files.map((file, idx) => {
             const ext = (file.name.split('.').pop() || 'FILE').slice(0, 6).toUpperCase();
+            const isLocalOnlyInCloud = isSignedIn && Boolean(file.localBlobId) && !file.url && !file.data;
             return (
               <div
                 key={`${file.name}-${idx}`}
-                onClick={() => handleDownloadFile(file)}
+                onClick={() => {
+                  void handleDownloadFile(file);
+                }}
                 role="button"
                 tabIndex={0}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
-                    handleDownloadFile(file);
+                    void handleDownloadFile(file);
                   }
                 }}
                 className="flex items-center gap-2.5 min-h-[44px] sm:min-h-[38px] ps-3 pe-1.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] hover:border-white/[0.16] transition-colors cursor-pointer"
@@ -329,6 +488,11 @@ export function NoteCard({
                 <span className="text-xs text-[#d1d1d6] truncate flex-1" title={file.name}>
                   {file.name}
                 </span>
+                {isLocalOnlyInCloud && (
+                  <span className="text-[10px] text-amber-300/90 shrink-0">
+                    {uploadLabels.localDeviceTag}
+                  </span>
+                )}
                 <span className="font-mono tabular-nums text-[11px] text-[#a1a1a6]/70 shrink-0">
                   {formatBytes(file.size)}
                 </span>
@@ -354,7 +518,6 @@ export function NoteCard({
         value={note.content}
         maxLength={NOTE_LIMITS.CONTENT_MAX}
         onChange={(e) => onChange(note.id, { content: e.target.value })}
-        onBlur={() => onChange(note.id, { content: note.content }, true)}
         placeholder={t.startWriting}
         aria-label={t.focusBodyPlaceholder}
         className="w-full flex-1 min-h-[120px] sm:min-h-[140px] bg-transparent border-none outline-none resize-none text-base sm:text-[15px] leading-[1.65] text-[#a1a1a6] placeholder:text-[#a1a1a6]/35"
