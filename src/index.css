@@ -7,6 +7,11 @@
 }
 
 @layer base {
+  html[lang="vi"] {
+    --font-display: "Mulish", "Muli", system-ui, -apple-system, sans-serif;
+    --font-sans: "Mulish", "Muli", system-ui, -apple-system, sans-serif;
+  }
+
   html {
     background-color: #050505;
     color: #ffffff;

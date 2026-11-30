@@ -49,13 +49,13 @@ export function WorkspaceToolbar({
         <span className="inline-flex flex-wrap items-center gap-2 text-amber-300/95">
           <span className="inline-flex items-center gap-1.5">
             <Clock className="w-3.5 h-3.5 shrink-0" />
-            <span>{syncLabels.pendingAutoSync}</span>
+            <span>{syncLabels.pendingManualSync}</span>
           </span>
           {onSyncNow && (
             <button
               type="button"
               onClick={onSyncNow}
-              className="inline-flex items-center gap-1 min-h-[32px] sm:min-h-[26px] px-2.5 py-0.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.16] text-white text-[11px] font-semibold transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 min-h-[34px] sm:min-h-[28px] px-3 py-0.5 rounded-lg bg-white text-black hover:bg-neutral-200 active:scale-95 text-[11px] font-semibold transition-all cursor-pointer"
             >
               <RefreshCw className="w-3 h-3" />
               <span>{syncLabels.syncNow}</span>
@@ -66,17 +66,43 @@ export function WorkspaceToolbar({
     }
     if (syncState === 'synced' && isSignedIn) {
       return (
-        <span className="inline-flex items-center gap-1.5 text-[#30d158]">
-          <Cloud className="w-3.5 h-3.5" />
-          <span>{t.syncGoogle}</span>
+        <span className="inline-flex flex-wrap items-center gap-2 text-[#30d158]">
+          <span className="inline-flex items-center gap-1.5">
+            <Cloud className="w-3.5 h-3.5" />
+            <span>{t.syncGoogle}</span>
+          </span>
+          {onSyncNow && (
+            <button
+              type="button"
+              onClick={onSyncNow}
+              title={syncLabels.syncNow}
+              aria-label={syncLabels.syncNow}
+              className="inline-flex items-center gap-1 min-h-[32px] sm:min-h-[26px] px-2.5 py-0.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] text-neutral-200 text-[11px] font-medium transition-colors cursor-pointer"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>{syncLabels.syncNow}</span>
+            </button>
+          )}
         </span>
       );
     }
     if (syncState === 'error') {
       return (
-        <span className="inline-flex items-center gap-1.5 text-red-400">
-          <CloudOff className="w-3.5 h-3.5" />
-          <span>{t.syncError}</span>
+        <span className="inline-flex flex-wrap items-center gap-2 text-red-400">
+          <span className="inline-flex items-center gap-1.5">
+            <CloudOff className="w-3.5 h-3.5" />
+            <span>{t.syncError}</span>
+          </span>
+          {isSignedIn && onSyncNow && (
+            <button
+              type="button"
+              onClick={onSyncNow}
+              className="inline-flex items-center gap-1 min-h-[32px] sm:min-h-[26px] px-2.5 py-0.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.16] text-white text-[11px] font-semibold transition-colors cursor-pointer"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>{syncLabels.syncNow}</span>
+            </button>
+          )}
         </span>
       );
     }

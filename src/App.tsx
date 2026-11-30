@@ -88,7 +88,7 @@ function MultiNotesWorkspace() {
 
   const handleSaveAndCloseFocus = useCallback(
     (id: string, title: string, content: string) => {
-      updateNote(id, { title, content }, true);
+      updateNote(id, { title, content });
       setFocusNoteId(null);
     },
     [updateNote]

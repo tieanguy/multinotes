@@ -33,7 +33,7 @@ import { estimateNotePayloadBytes } from '../utils/media';
 
 const LOCAL_STORE_KEY = 'zen-notes-v6';
 const CLOUD_CACHE_PREFIX = 'zen-notes-cache-';
-const AUTO_SYNC_INTERVAL_MS = 60_000;
+const CLOUD_DIRTY_PREFIX = 'zen-notes-dirty-';
 
 function loadLocalNotes(): NoteItem[] {
   try {
@@ -83,6 +83,29 @@ function saveCloudCache(uid: string, notes: NoteItem[]) {
   }
 }
 
+function loadDirtyIds(uid: string): Set<string> {
+  try {
+    const raw = localStorage.getItem(`${CLOUD_DIRTY_PREFIX}${uid}`);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function saveDirtyIds(uid: string, dirtyIds: Set<string>) {
+  try {
+    if (dirtyIds.size === 0) {
+      localStorage.removeItem(`${CLOUD_DIRTY_PREFIX}${uid}`);
+    } else {
+      localStorage.setItem(`${CLOUD_DIRTY_PREFIX}${uid}`, JSON.stringify(Array.from(dirtyIds)));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function isUntouchedDefaultNote(note: NoteItem): boolean {
   const defaultIds = ['default-welcome', 'default-tips', 'default-workspace'];
   const idx = defaultIds.indexOf(note.id);
@@ -127,7 +150,6 @@ export function useNotesWorkspace() {
   const [pendingLocalImport, setPendingLocalImport] = useState<NoteItem[]>([]);
   const [fatalError, setFatalError] = useState<Error | null>(null);
 
-  const autoSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dirtyIdsRef = useRef<Set<string>>(new Set());
   const localRevisionRef = useRef<Map<string, number>>(new Map());
   const notesRef = useRef<NoteItem[]>(notes);
@@ -137,13 +159,6 @@ export function useNotesWorkspace() {
 
   const showToast = useCallback((text: string, tone: 'info' | 'error' = 'info') => {
     setToastMessage({ text, tone });
-  }, []);
-
-  const clearAutoSyncTimer = useCallback(() => {
-    if (autoSyncTimerRef.current !== null) {
-      clearTimeout(autoSyncTimerRef.current);
-      autoSyncTimerRef.current = null;
-    }
   }, []);
 
   useEffect(() => {
@@ -219,15 +234,21 @@ export function useNotesWorkspace() {
   }, [t, user, notesLoading]);
 
   const flushPendingNotes = useCallback(
-    async (showSyncedToast = false) => {
+    async (showFeedbackToast = false) => {
       const currentUser = userRef.current;
-      if (!currentUser || dirtyIdsRef.current.size === 0) return;
+      if (!currentUser) return;
+
+      if (dirtyIdsRef.current.size === 0) {
+        if (showFeedbackToast) {
+          showToast(getSyncStatusLabels(langRef.current).toastAlreadySynced);
+        }
+        return;
+      }
+
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         setSyncState('offline');
         return;
       }
-
-      clearAutoSyncTimer();
 
       const dirtyIds = Array.from(dirtyIdsRef.current);
       const notesById = new Map(notesRef.current.map((n) => [n.id, n]));
@@ -250,8 +271,13 @@ export function useNotesWorkspace() {
         });
       }
 
+      saveDirtyIds(currentUser.uid, dirtyIdsRef.current);
+
       if (tasks.length === 0) {
         setSyncState(navigator.onLine ? 'synced' : 'offline');
+        if (showFeedbackToast) {
+          showToast(getSyncStatusLabels(langRef.current).toastAlreadySynced);
+        }
         return;
       }
 
@@ -263,21 +289,15 @@ export function useNotesWorkspace() {
             dirtyIdsRef.current.delete(note.id);
           }
         }
+        saveDirtyIds(currentUser.uid, dirtyIdsRef.current);
 
         if (!navigator.onLine) {
           setSyncState('offline');
         } else if (dirtyIdsRef.current.size > 0) {
-          // More typing happened while syncing; schedule the next 1-minute cycle
           setSyncState('pending');
-          if (autoSyncTimerRef.current === null) {
-            autoSyncTimerRef.current = setTimeout(() => {
-              autoSyncTimerRef.current = null;
-              void flushPendingNotes();
-            }, AUTO_SYNC_INTERVAL_MS);
-          }
         } else {
           setSyncState('synced');
-          if (showSyncedToast) {
+          if (showFeedbackToast) {
             showToast(getSyncStatusLabels(langRef.current).toastSyncedNow);
           }
         }
@@ -286,16 +306,8 @@ export function useNotesWorkspace() {
         setFatalError(err instanceof Error ? err : new Error(String(err)));
       }
     },
-    [clearAutoSyncTimer, showToast]
+    [showToast]
   );
-
-  const scheduleAutoSync = useCallback(() => {
-    if (autoSyncTimerRef.current !== null) return;
-    autoSyncTimerRef.current = setTimeout(() => {
-      autoSyncTimerRef.current = null;
-      void flushPendingNotes();
-    }, AUTO_SYNC_INTERVAL_MS);
-  }, [flushPendingNotes]);
 
   const syncNow = useCallback(() => {
     void flushPendingNotes(true);
@@ -304,7 +316,6 @@ export function useNotesWorkspace() {
   useEffect(() => {
     if (!authReady) return;
 
-    clearAutoSyncTimer();
     dirtyIdsRef.current.clear();
     localRevisionRef.current.clear();
 
@@ -323,8 +334,11 @@ export function useNotesWorkspace() {
       return;
     }
 
+    const persistedDirty = loadDirtyIds(user.uid);
+    dirtyIdsRef.current = persistedDirty;
+
     setNotesLoading(true);
-    setSyncState(isOnline ? 'syncing' : 'offline');
+    setSyncState(!isOnline ? 'offline' : persistedDirty.size > 0 ? 'pending' : 'syncing');
 
     const cached = loadCloudCache(user.uid);
     if (cached.length > 0) {
@@ -420,35 +434,19 @@ export function useNotesWorkspace() {
 
     return () => {
       active = false;
-      clearAutoSyncTimer();
       if (unsubNotes) unsubNotes();
     };
-  }, [authReady, clearAutoSyncTimer, user]);
-
-  // Flush pending edits when tab is hidden so recent typing isn't lost before the 1-minute tick
-  useEffect(() => {
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'hidden' && userRef.current && dirtyIdsRef.current.size > 0) {
-        void flushPendingNotes();
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [flushPendingNotes]);
+  }, [authReady, user]);
 
   useEffect(() => {
     if (!isOnline) {
       setSyncState('offline');
     } else if (user) {
-      if (dirtyIdsRef.current.size > 0) {
-        void flushPendingNotes();
-      } else {
-        setSyncState((prev) => (prev === 'offline' ? 'synced' : prev));
-      }
+      setSyncState(dirtyIdsRef.current.size > 0 ? 'pending' : 'synced');
     } else {
       setSyncState('local');
     }
-  }, [flushPendingNotes, isOnline, user]);
+  }, [isOnline, user]);
 
   const signInWithGoogle = useCallback(async () => {
     // Initiate popup synchronously on click before React state updates so browsers preserve user gesture
@@ -513,7 +511,6 @@ export function useNotesWorkspace() {
       if (userRef.current && dirtyIdsRef.current.size > 0 && navigator.onLine) {
         await flushPendingNotes();
       }
-      clearAutoSyncTimer();
       await signOut(auth);
       showToast(tRef.current.toastSignedOut);
     } catch {
@@ -521,7 +518,7 @@ export function useNotesWorkspace() {
     } finally {
       setAuthLoading(false);
     }
-  }, [clearAutoSyncTimer, flushPendingNotes, showToast]);
+  }, [flushPendingNotes, showToast]);
 
   const createNote = useCallback(async (): Promise<string> => {
     const current = notesRef.current;
@@ -567,6 +564,7 @@ export function useNotesWorkspace() {
       if (estimateNotePayloadBytes(note) > NOTE_LIMITS.NOTE_CLOUD_PAYLOAD_MAX) {
         showToast(tRef.current.toastPayloadLimit, 'error');
         dirtyIdsRef.current.delete(note.id);
+        saveDirtyIds(currentUser.uid, dirtyIdsRef.current);
         return;
       }
 
@@ -576,13 +574,12 @@ export function useNotesWorkspace() {
         if ((localRevisionRef.current.get(note.id) ?? 0) === targetRevision) {
           dirtyIdsRef.current.delete(note.id);
         }
+        saveDirtyIds(currentUser.uid, dirtyIdsRef.current);
         if (!navigator.onLine) {
           setSyncState('offline');
         } else if (dirtyIdsRef.current.size > 0) {
           setSyncState('pending');
-          scheduleAutoSync();
         } else {
-          clearAutoSyncTimer();
           setSyncState('synced');
         }
       } catch (err) {
@@ -590,7 +587,7 @@ export function useNotesWorkspace() {
         setFatalError(err instanceof Error ? err : new Error(String(err)));
       }
     },
-    [clearAutoSyncTimer, scheduleAutoSync, showToast]
+    [showToast]
   );
 
   const updateNote = useCallback(
@@ -631,15 +628,15 @@ export function useNotesWorkspace() {
       const nextRevision = (localRevisionRef.current.get(id) ?? 0) + 1;
       localRevisionRef.current.set(id, nextRevision);
       dirtyIdsRef.current.add(id);
+      saveDirtyIds(user.uid, dirtyIdsRef.current);
 
       if (immediate) {
         void flushSingleNoteUpdate(updatedNote, nextRevision);
       } else {
         setSyncState(navigator.onLine ? 'pending' : 'offline');
-        scheduleAutoSync();
       }
     },
-    [flushSingleNoteUpdate, scheduleAutoSync, showToast, user]
+    [flushSingleNoteUpdate, showToast, user]
   );
 
   const deleteNote = useCallback(
@@ -654,9 +651,6 @@ export function useNotesWorkspace() {
 
       dirtyIdsRef.current.delete(id);
       localRevisionRef.current.delete(id);
-      if (dirtyIdsRef.current.size === 0) {
-        clearAutoSyncTimer();
-      }
 
       const next = notesRef.current.filter((n) => n.id !== id);
       notesRef.current = next;
@@ -667,6 +661,7 @@ export function useNotesWorkspace() {
         return;
       }
 
+      saveDirtyIds(user.uid, dirtyIdsRef.current);
       saveCloudCache(user.uid, next);
       setSyncState('syncing');
       try {
@@ -679,7 +674,7 @@ export function useNotesWorkspace() {
         setFatalError(err instanceof Error ? err : new Error(String(err)));
       }
     },
-    [clearAutoSyncTimer, user]
+    [user]
   );
 
   const reorderNotes = useCallback(
