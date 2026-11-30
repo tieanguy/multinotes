@@ -1,3 +1,4 @@
+import { Analytics } from '@vercel/analytics/react';
 import { AlertCircle, ExternalLink, Plus, X } from 'lucide-react';
 import { useCallback, useMemo, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -335,6 +336,7 @@ export default function App() {
       <ErrorBoundary>
         <MultiNotesWorkspace />
       </ErrorBoundary>
+      <Analytics />
     </LanguageProvider>
   );
 }
