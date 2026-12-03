@@ -1,4 +1,5 @@
 import { Analytics } from '@vercel/analytics/react';
+import { SpeedInsights } from '@vercel/speed-insights/react';
 import { AlertCircle, ExternalLink, Plus, X } from 'lucide-react';
 import { useCallback, useMemo, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -340,6 +341,7 @@ export default function App() {
         <MultiNotesWorkspace />
       </ErrorBoundary>
       <Analytics />
+      <SpeedInsights />
     </LanguageProvider>
   );
 }
